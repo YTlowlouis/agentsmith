@@ -1,8 +1,10 @@
 from multiprocessing.context import SpawnProcess
 from multiprocessing.connection import Connection
 from keyword import iskeyword
+import sys
+import time
 from smith.models.sandbox_config import SandboxConfig
-from smith.sandbox.mcp_bridge import MCPBridge
+from smith.sandbox.mcp_bridge import MCPBridge, MCPBridgeError
 from smith.sandbox.worker import worker_main
 
 import multiprocessing as mp
@@ -25,6 +27,8 @@ class ExecutorError(Exception):
 
 
 class SandboxExecutor:
+    FORBIDDEN = {"print", "open", "len", "final_answer"}
+
     def __init__(
         self, config: SandboxConfig, bridge: MCPBridge | None = None
     ) -> None:
@@ -34,21 +38,80 @@ class SandboxExecutor:
 
         self.tools: list = []
         if self.bridge is not None:
-            no_tool_check = ["final_answer", "print", "open", "len"]
-            self.tools = [
-                tool
-                for tool in list(set(self.bridge.list_tools()))
-                if isinstance(tool.get("name", ""), str)
-                and tool.get("name", "").isidentifier()
-                and not iskeyword(tool.get("name", ""))
-                and not tool.get("name", "").startswith("__")
-                and tool.get("name", "") not in no_tool_check
-            ]
+            self.tools = self._filter_tools(self.bridge.list_tools())
+        self.tool_names = {tool["name"] for tool in self.tools}
 
         self.config = config
         self.ctx = mp.get_context("spawn")
         self.process: SpawnProcess | None = None
         self.conn: Connection | None = None
+
+    def _handle_tool_call(self, tool_call: dict):
+        name = tool_call.get("name")
+        if not tool_call.get("name") or not isinstance(
+            tool_call.get("name"), str
+        ):
+            return {
+                "type": "tool_result",
+                "text": "Invalid tool call: the tool name is missing or is not a string.",
+                "is_error": True,
+            }
+        if not isinstance(tool_call.get("args", {}), dict):
+            return {
+                "type": "tool_result",
+                "text": "Invalid tool call: arguments must be passed as keyword arguments (a dict).",
+                "is_error": True,
+            }
+        if self.bridge is None:
+            return {
+                "type": "tool_result",
+                "text": "No tools are available in this sandbox (no MCP server connected).",
+                "is_error": True,
+            }
+        if tool_call.get("name") not in self.tool_names:
+            return {
+                "type": "tool_result",
+                "text": f"Unknown tool '{name}'. Available tools: {', '.join(sorted(self.tool_names)) or 'none'}.",
+                "is_error": True,
+            }
+
+        try:
+            call = self.bridge.call_tool(str(name), tool_call.get("args"))
+        except MCPBridgeError as e:
+            return {
+                "type": "tool_result",
+                "text": f"Tool '{name}' could not be executed: {e}",
+                "is_error": True,
+            }
+
+        return {
+            "type": "tool_result",
+            "text": call.get("text"),
+            "is_error": call.get("is_error"),
+        }
+
+    def _filter_tools(self, tools: list) -> list:
+        final = []
+        names: set = set()
+        for tool in tools:
+            if not isinstance(tool, dict):
+                sys.stderr.write("Tool is not a dictionnary, continuing ...\n")
+                continue
+
+            name = tool.get("name", "")
+            if (
+                not isinstance(name, str)
+                or name in names
+                or not name.isidentifier()
+                or iskeyword(name)
+                or name.startswith("__")
+                or name in self.FORBIDDEN
+            ):
+                sys.stderr.write(f"Tool: {name} is invalid, continuing ...\n")
+            else:
+                names.add(name)
+                final.append(tool)
+        return final
 
     def __enter__(self):
         self.start()
@@ -134,43 +197,66 @@ class SandboxExecutor:
                 error=self._handle_child_death(), restarted=True
             )
 
-        if not self.conn.poll(self.config.max_execution_time_seconds):
-            self.close(True)
-            self.start()
-            return ExecutionResult(
-                error=f"Execution timed out after: {self.config.max_execution_time_seconds}s, possible infinite loop. Sandbox restarted: all variables and functions defined earlier were lost.",
-                timed_out=True,
-                restarted=True,
-            )
-
-        try:
-            response = self.conn.recv_bytes()
-        except (OSError, EOFError):
-            return ExecutionResult(
-                error=self._handle_child_death(),
-                restarted=True,
-            )
-
-        try:
-            response_dict = json.loads(response)
-            if isinstance(response_dict, dict):
-                if response_dict.get("type", "") == "error":
-                    raise ExecutorError(response_dict.get("message", ""))
-                if not response_dict.get("type") == "result":
-                    raise ExecutorError("Invalid response from child")
-            else:
-                raise ExecutorError(
-                    "Invalid response, from child: not a dictionnary"
+        target_time = self.config.max_execution_time_seconds + time.monotonic()
+        while True:
+            if not self.conn.poll(target_time - time.monotonic()):
+                self.close(True)
+                self.start()
+                return ExecutionResult(
+                    error=f"Execution timed out after: {self.config.max_execution_time_seconds}s, possible infinite loop. Sandbox restarted: all variables and functions defined earlier were lost.",
+                    timed_out=True,
+                    restarted=True,
                 )
 
-        except json.JSONDecodeError:
-            raise ExecutorError("Error when decoding json from child response")
+            try:
+                response = self.conn.recv_bytes()
+            except (OSError, EOFError):
+                return ExecutionResult(
+                    error=self._handle_child_death(),
+                    restarted=True,
+                )
+
+            try:
+                response_dict = json.loads(response)
+                if isinstance(response_dict, dict):
+                    if response_dict.get("type", "") == "error":
+                        raise ExecutorError(response_dict.get("message", ""))
+                    if response_dict.get("type") not in (
+                        "result",
+                        "tool_call",
+                    ):
+                        raise ExecutorError("Invalid response from child")
+                    if response_dict.get("type") == "result":
+                        break
+                    elif response_dict.get("type") == "tool_call":
+                        try:
+                            time_before_tool = time.monotonic()
+                            tool_call = self._handle_tool_call(response_dict)
+                            self.conn.send_bytes(
+                                json.dumps(tool_call).encode()
+                            )
+                            time_elapsed = time.monotonic() - time_before_tool
+                            target_time += time_elapsed
+                        except OSError:
+                            return ExecutionResult(
+                                error=self._handle_child_death(),
+                                restarted=True,
+                            )
+                else:
+                    raise ExecutorError(
+                        "Invalid response, from child: not a dictionnary"
+                    )
+
+            except json.JSONDecodeError:
+                raise ExecutorError(
+                    "Error when decoding json from child response"
+                )
 
         result = ExecutionResult(
             stdout=response_dict.get("stdout", ""),
             stderr=response_dict.get("stderr", ""),
             error=response_dict.get("error", ""),
-            final_answer=response_dict.get("final_answer", ""),
+            final_answer=response_dict.get("final_answer", None),
         )
         return result
 

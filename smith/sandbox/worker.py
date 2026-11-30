@@ -14,8 +14,13 @@ class FinalAnswerSignal(BaseException):
     pass
 
 
+class ToolCallError(Exception):
+    pass
+
+
 class Worker:
-    def __init__(self, conn: Connection, config: dict) -> None:
+    def __init__(self, conn: Connection, config: dict, tools: list) -> None:
+        self.tools = tools
         self.conn: Connection | None = conn
         self.config = config
         self.final_value: str | None = None
@@ -75,7 +80,14 @@ class Worker:
         memory_limit *= 1000000
         resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
 
-        self.send_dict({"type": "ready"})
+        for tool in self.tools:
+            self.variable_dic[tool.get("name", "")] = self._make_tool_function(
+                tool.get("name", "")
+            )
+        try:
+            self.send_dict({"type": "ready"})
+        except OSError:
+            return
 
         while True:
             try:
@@ -87,16 +99,42 @@ class Worker:
                 or not message.get("type", None) == "exec"
                 or not isinstance(message.get("code", None), str)
             ):
-                self.send_dict(
-                    {
-                        "type": "error",
-                        "message": "Invalid message: a dict of type 'exec' with code of type 'str' is needed",
-                    }
-                )
+                try:
+                    self.send_dict(
+                        {
+                            "type": "error",
+                            "message": "Invalid message: a dict of type 'exec' with code of type 'str' is needed",
+                        }
+                    )
+                except OSError:
+                    return
                 continue
-            self.send_dict(self.execute_code(message.get("code")))
+            try:
+                self.send_dict(self.execute_code(message.get("code")))
+            except OSError:
+                return
+
+    def _make_tool_function(self, name: str):
+        def tool(**kwargs) -> str:
+            message = {"type": "tool_call", "name": name, "args": kwargs}
+            self.send_dict(message)
+            response = self.receive_dict()
+            if (
+                not isinstance(response, dict)
+                or not response.get("type", None) == "tool_result"
+            ):
+                raise ToolCallError(
+                    f"Invalid protocol, response for tool: {name} is not a valid format."
+                )
+            if response.get("is_error", False):
+                raise ToolCallError(
+                    f"Error when calling tool {name}: {response.get('text', '')}"
+                )
+            return response.get("text", "")
+
+        return tool
 
 
 def worker_main(conn: Connection, config: dict, tools: list) -> None:
-    worker = Worker(conn, config)
+    worker = Worker(conn, config, tools)
     worker.run()
