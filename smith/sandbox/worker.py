@@ -7,6 +7,7 @@ import resource
 import builtins
 import types
 from typing import Any
+import ast
 
 
 class WorkerError(Exception):
@@ -21,6 +22,10 @@ class ToolCallError(Exception):
     pass
 
 
+class SandboxSecurityError(Exception):
+    pass
+
+
 class Worker:
     BLOCKED = (
         "eval",
@@ -30,6 +35,14 @@ class Worker:
         "input",
         "help",
         "vars",
+    )
+
+    AUTHORIZED_NAMES_UNDERSCORE = {"__name__"}
+    AUTHORIZED_ATTR_UNDERSCORE = (
+        "__name__",
+        "__init__",
+        "__doc__",
+        "__qualname__",
     )
 
     safe_default_attr = object()
@@ -142,10 +155,14 @@ class Worker:
 
         with redirect_stderr(stderr), redirect_stdout(stdout):
             try:
-                result = compile(code, filename="<sandbox>", mode="exec")
+                tree = ast.parse(code, filename="<sandbox>")
+                self._check_ast_tree(tree)
+                result = compile(tree, filename="<sandbox>", mode="exec")
                 exec(result, self.variable_dic)
             except FinalAnswerSignal:
                 pass
+            except SandboxSecurityError as e:
+                error = f"{type(e).__name__}: {e}"
             except Exception:
                 error = traceback.format_exc()
 
@@ -257,6 +274,30 @@ class Worker:
             if import_name.startswith(prefix + "."):
                 return True
         return False
+
+    def _check_ast_tree(self, ast_tree) -> None:
+        violations = []
+        for node in ast.walk(ast_tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr.startswith("_")
+                and node.attr not in self.AUTHORIZED_ATTR_UNDERSCORE
+            ):
+                violations.append(
+                    f"line {node.lineno}: attribute '{node.attr}'"
+                )
+            if (
+                isinstance(node, ast.Name)
+                and node.id.startswith("__")
+                and node.id not in self.AUTHORIZED_NAMES_UNDERSCORE
+            ):
+                violations.append(f"line {node.lineno}: name '{node.id}'")
+        if violations:
+            raise SandboxSecurityError(
+                "Code rejected by the sandbox: access to names or attributes "
+                "starting with '_' is not allowed (except __name__, __init__, "
+                "__doc__, __qualname__).\n" + "\n".join(violations)
+            )
 
 
 def worker_main(conn: Connection, config: dict, tools: list) -> None:
