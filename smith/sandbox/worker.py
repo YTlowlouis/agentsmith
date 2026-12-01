@@ -4,6 +4,8 @@ import json
 import io
 import traceback
 import resource
+import builtins
+import types
 
 
 class WorkerError(Exception):
@@ -21,11 +23,18 @@ class ToolCallError(Exception):
 class Worker:
     def __init__(self, conn: Connection, config: dict, tools: list) -> None:
         self.tools = tools
+        self.import_object = builtins.__import__
         self.conn: Connection | None = conn
         self.config = config
         self.final_value: str | None = None
         self.variable_dic = {"final_answer": self.final_answer}
         self.variable_dic["__name__"] = "__sandbox__"
+
+        self.imports_name: set = self.config["authorized_imports"]
+        self.imports_prefix: set = ()
+        self.allowed_imports_text = ", ".join(
+            sorted(self.config["authorized_imports"])
+        )
 
     def final_answer(self, answer: object):
         self.final_value = str(answer)
@@ -133,6 +142,48 @@ class Worker:
             return response.get("text", "")
 
         return tool
+
+    def sandbox_import(
+        self,
+        name: str,
+        globals: dict | None = None,
+        locals: dict | None = None,
+        fromlist: tuple = (),
+        level: int = 0,
+    ):
+        if level > 0:
+            raise ImportError(
+                f"Relative imports are not allowed in the sandbox (got level={level} for '{name}')."
+            )
+        if not self._import_is_authorized(name):
+            raise ImportError(
+                f"Import of '{name}' is not allowed. Allowed modules: {self.allowed_imports_text}."
+            )
+
+        response = self.import_object(name, globals, locals, fromlist, level)
+
+        fromlist = fromlist or ()
+        for item in fromlist:
+            if item == "*":
+                continue
+            attr = getattr(response, item, None)
+            if not isinstance(attr, types.ModuleType):
+                continue
+            if not self._import_is_authorized(attr.__name__):
+                raise ImportError(
+                    f"Import of '{attr.__name__}' (from '{name}' import {item}) is not allowed. Allowed modules: {self.allowed_imports_text}."
+                )
+        return response
+
+    def _import_is_authorized(self, import_name: str) -> bool:
+        if not import_name:
+            return False
+        if import_name in self.imports_name:
+            return True
+        for prefix in self.imports_prefix:
+            if import_name.startswith(prefix + "."):
+                return True
+        return False
 
 
 def worker_main(conn: Connection, config: dict, tools: list) -> None:

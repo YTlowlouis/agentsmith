@@ -1,8 +1,10 @@
 from multiprocessing.context import SpawnProcess
 from multiprocessing.connection import Connection
 from keyword import iskeyword
+import builtins
 import sys
 import time
+import types
 from smith.models.sandbox_config import SandboxConfig
 from smith.sandbox.mcp_bridge import MCPBridge, MCPBridgeError
 from smith.sandbox.worker import worker_main
@@ -32,6 +34,7 @@ class SandboxExecutor:
     def __init__(
         self, config: SandboxConfig, bridge: MCPBridge | None = None
     ) -> None:
+        self.config = config
         self.bridge = bridge
         if self.bridge is not None and self.bridge.session is None:
             raise ExecutorError("Bridge session is not initialised")
@@ -41,7 +44,6 @@ class SandboxExecutor:
             self.tools = self._filter_tools(self.bridge.list_tools())
         self.tool_names = {tool["name"] for tool in self.tools}
 
-        self.config = config
         self.ctx = mp.get_context("spawn")
         self.process: SpawnProcess | None = None
         self.conn: Connection | None = None
