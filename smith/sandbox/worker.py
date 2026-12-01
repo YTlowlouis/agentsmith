@@ -1,11 +1,14 @@
 from multiprocessing.connection import Connection
 from contextlib import redirect_stderr, redirect_stdout
 import json
+import sysconfig
 import io
 import traceback
 import resource
 import builtins
 import types
+import sys
+import os
 from typing import Any
 import ast
 
@@ -47,6 +50,8 @@ class Worker:
 
     safe_default_attr = object()
 
+    INTERNAL_IMPORTS = {"_strptime"}
+
     def __init__(self, conn: Connection, config: dict, tools: list) -> None:
         self.tools = tools
         self.import_object = builtins.__import__
@@ -70,6 +75,10 @@ class Worker:
         self.allowed_imports_text = ", ".join(
             sorted(self.config["authorized_imports"])
         )
+
+        self.allowed_dirs = [
+            os.path.realpath(dir) for dir in self.config["allowed_directories"]
+        ]
 
     def safe_setattr(self, obj: object, name: str, value: Any):
         if isinstance(name, str) and name.startswith("_"):
@@ -179,6 +188,17 @@ class Worker:
         memory_limit *= 1000000
         resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
 
+        allowed = tuple(self.allowed_dirs)
+        python_paths = sysconfig.get_paths()
+        readonly_dirs = tuple(
+            {
+                os.path.realpath(python_paths[key])
+                for key in ("stdlib", "platstdlib", "purelib", "platlib")
+                if key in python_paths
+            }
+        )
+        sys.addaudithook(make_audit_hook(allowed, readonly_dirs))
+
         for tool in self.tools:
             self.variable_dic[tool.get("name", "")] = self._make_tool_function(
                 tool.get("name", "")
@@ -249,7 +269,6 @@ class Worker:
             raise ImportError(
                 f"Import of '{name}' is not allowed. Allowed modules: {self.allowed_imports_text}."
             )
-
         response = self.import_object(name, globals, locals, fromlist, level)
 
         fromlist = fromlist or ()
@@ -268,6 +287,8 @@ class Worker:
     def _import_is_authorized(self, import_name: str) -> bool:
         if not import_name:
             return False
+        if import_name in self.INTERNAL_IMPORTS:
+            return True
         if import_name in self.imports_name:
             return True
         for prefix in self.imports_prefix:
@@ -303,3 +324,90 @@ class Worker:
 def worker_main(conn: Connection, config: dict, tools: list) -> None:
     worker = Worker(conn, config, tools)
     worker.run()
+
+
+def make_audit_hook(allowed_dirs: tuple, readonly_dirs: tuple):
+    blocked_events = frozenset(
+        {
+            "os.system",
+            "subprocess.Popen",
+            "os.kill",
+            "os.killpg",
+        }
+    )
+    blocked_prefixes = (
+        "socket.",
+        "os.exec",
+        "os.spawn",
+        "os.posix_spawn",
+        "os.fork",
+        "pty.",
+        "ctypes.",
+    )
+    file_events = frozenset(
+        {
+            "open",
+            "os.listdir",
+            "os.scandir",
+            "os.remove",
+            "os.rename",
+            "os.mkdir",
+            "os.rmdir",
+            "os.chmod",
+            "os.symlink",
+            "os.link",
+            "os.truncate",
+        }
+    )
+    two_path_events = frozenset({"os.rename", "os.symlink", "os.link"})
+    readonly_events = frozenset({"os.listdir", "os.scandir"})
+    allowed_dirs_text = ", ".join(allowed_dirs)
+
+    def inside(path, dirs: tuple) -> bool:
+        if isinstance(path, int):
+            return False
+        try:
+            path = os.path.realpath(os.fsdecode(path))
+        except (TypeError, ValueError):
+            return False
+        for directory in dirs:
+            if os.path.commonpath([path, directory]) == directory:
+                return True
+        return False
+
+    def is_read_only(event: str, args: tuple) -> bool:
+        if event in readonly_events:
+            return True
+        if event != "open" or len(args) < 2:
+            return False
+        mode = args[1]
+        if not isinstance(mode, str):
+            return False
+        return not any(char in mode for char in "wax+")
+
+    def hook(event: str, args: tuple) -> None:
+        if event in blocked_events or event.startswith(blocked_prefixes):
+            raise PermissionError(
+                f"Operation '{event}' is not allowed in the sandbox."
+            )
+
+        if event not in file_events:
+            return
+
+        nb_paths = 2 if event in two_path_events else 1
+        if len(args) < nb_paths:
+            raise PermissionError(
+                f"Operation '{event}' was blocked: its path could not be checked."
+            )
+
+        for path in args[:nb_paths]:
+            if inside(path, allowed_dirs):
+                continue
+            if is_read_only(event, args) and inside(path, readonly_dirs):
+                continue
+            raise PermissionError(
+                f"Access to path '{path}' is not allowed in the sandbox. "
+                f"Allowed directories: {allowed_dirs_text}"
+            )
+
+    return hook
