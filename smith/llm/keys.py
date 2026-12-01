@@ -8,3 +8,7 @@ def load_keys() -> None:
 
     if not grok_key:
         raise RuntimeError("GROQ_API_KEY is not set (check your .env)")
+    if not openrouter_key:
+        raise RuntimeError("OPENROUTER_API_KEY is not set (check your .env)")
+    if not mistral_key:
+        raise RuntimeError("MISTRAL_API_KEY is not set (check your .env)")
