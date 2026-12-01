@@ -6,6 +6,7 @@ import traceback
 import resource
 import builtins
 import types
+from typing import Any
 
 
 class WorkerError(Exception):
@@ -21,6 +22,18 @@ class ToolCallError(Exception):
 
 
 class Worker:
+    BLOCKED = (
+        "eval",
+        "exec",
+        "compile",
+        "breakpoint",
+        "input",
+        "help",
+        "vars",
+    )
+
+    safe_default_attr = object()
+
     def __init__(self, conn: Connection, config: dict, tools: list) -> None:
         self.tools = tools
         self.import_object = builtins.__import__
@@ -29,12 +42,72 @@ class Worker:
         self.final_value: str | None = None
         self.variable_dic = {"final_answer": self.final_answer}
         self.variable_dic["__name__"] = "__sandbox__"
+        self.variable_dic["__builtins__"] = self._build_builtins()
 
-        self.imports_name: set = self.config["authorized_imports"]
-        self.imports_prefix: set = ()
+        self.imports_name: set = {
+            name
+            for name in self.config["authorized_imports"]
+            if not name.endswith(".*")
+        }
+        self.imports_prefix: set = {
+            name[: len(name) - 2]
+            for name in self.config["authorized_imports"]
+            if name.endswith(".*")
+        }
         self.allowed_imports_text = ", ".join(
             sorted(self.config["authorized_imports"])
         )
+
+    def safe_setattr(self, obj: object, name: str, value: Any):
+        if isinstance(name, str) and name.startswith("_"):
+            raise PermissionError(
+                f"Setting attribute '{name}' "
+                "is not allowed in the sandbox "
+                "(names starting with _ are blocked)."
+            )
+        return setattr(obj, name, value)
+
+    def safe_delattr(self, obj, name):
+        if isinstance(name, str) and name.startswith("_"):
+            raise PermissionError(
+                f"Deleting attribute '{name}' "
+                "is not allowed in the sandbox "
+                "(names starting with _ are blocked)."
+            )
+        return delattr(obj, name)
+
+    def safe_getattr(
+        self, obj: object, name: str, default: Any = safe_default_attr
+    ):
+        if isinstance(name, str) and name.startswith("_"):
+            raise PermissionError(
+                f"Access to attribute '{name}' "
+                "is not allowed in the sandbox "
+                "(names starting with _ are blocked)."
+            )
+        if default is self.safe_default_attr:
+            return getattr(obj, name)
+        return getattr(obj, name, default)
+
+    def _build_builtins(self):
+        sandbox_copy = builtins.__dict__.copy()
+        sandbox_copy["__import__"] = self.sandbox_import
+
+        for name in self.BLOCKED:
+            if name in sandbox_copy:
+                sandbox_copy[name] = self._make_blocked_func(name)
+
+        sandbox_copy["setattr"] = self.safe_setattr
+        sandbox_copy["delattr"] = self.safe_delattr
+        sandbox_copy["getattr"] = self.safe_getattr
+
+        return sandbox_copy
+
+    def _make_blocked_func(self, name):
+        def func(*args, **kwargs) -> None:
+            raise PermissionError(f"{name}() is not authorized in the sandbox")
+
+        return func
 
     def final_answer(self, answer: object):
         self.final_value = str(answer)
