@@ -200,12 +200,16 @@ class SandboxExecutor:
             )
 
         target_time = self.config.max_execution_time_seconds + time.monotonic()
+        stdout = []
+        stderr = []
         try:
             while True:
                 if not self.conn.poll(target_time - time.monotonic()):
                     self.close(True)
                     self.start()
                     return ExecutionResult(
+                        stdout="".join(stdout),
+                        stderr="".join(stderr),
                         error=f"Execution timed out after: {self.config.max_execution_time_seconds}s, possible infinite loop. Sandbox restarted: all variables and functions defined earlier were lost.",
                         timed_out=True,
                         restarted=True,
@@ -215,6 +219,8 @@ class SandboxExecutor:
                     response = self.conn.recv_bytes()
                 except (OSError, EOFError):
                     return ExecutionResult(
+                        stdout="".join(stdout),
+                        stderr="".join(stderr),
                         error=self._handle_child_death(),
                         restarted=True,
                     )
@@ -226,13 +232,20 @@ class SandboxExecutor:
                             raise ExecutorError(
                                 response_dict.get("message", "")
                             )
+
                         if response_dict.get("type") not in (
                             "result",
                             "tool_call",
+                            "output",
                         ):
                             raise ExecutorError("Invalid response from child")
                         if response_dict.get("type") == "result":
                             break
+                        if response_dict.get("type") == "output":
+                            if response_dict.get("stream", "") == "stdout":
+                                stdout.append(response_dict.get("text", ""))
+                            elif response_dict.get("stream", "") == "stderr":
+                                stderr.append(response_dict.get("text", ""))
                         elif response_dict.get("type") == "tool_call":
                             try:
                                 time_before_tool = time.monotonic()
@@ -248,6 +261,8 @@ class SandboxExecutor:
                                 target_time += time_elapsed
                             except OSError:
                                 return ExecutionResult(
+                                    stdout="".join(stdout),
+                                    stderr="".join(stderr),
                                     error=self._handle_child_death(),
                                     restarted=True,
                                 )
@@ -269,8 +284,8 @@ class SandboxExecutor:
         if response_dict.get("control", None) == "KeyboardInterrupt":
             raise KeyboardInterrupt()
         result = ExecutionResult(
-            stdout=response_dict.get("stdout", ""),
-            stderr=response_dict.get("stderr", ""),
+            stdout="".join(stdout),
+            stderr="".join(stderr),
             error=response_dict.get("error", ""),
             final_answer=response_dict.get("final_answer", None),
         )

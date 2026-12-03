@@ -3,7 +3,6 @@ from contextlib import redirect_stderr, redirect_stdout
 import json
 import signal
 import sysconfig
-import io
 import traceback
 import resource
 import builtins
@@ -30,6 +29,39 @@ class SandboxSecurityError(Exception):
     pass
 
 
+class PipeWriter:
+    def __init__(self, flux: str, worker: "Worker", limit: int) -> None:
+        self.flux: str = flux
+        self.worker = worker
+        self.chars_sent: int = 0
+        self.alr_truncated: bool = False
+        self.limit = limit
+
+    def write(self, text: str) -> int:
+        if self.alr_truncated or not text:
+            return len(text)
+
+        remaining = self.limit - self.chars_sent
+        if len(text) > remaining:
+            to_send = text[:remaining]
+            to_send += f"\n[Output truncated after {self.limit} characters]\n"
+            self.alr_truncated = True
+        else:
+            to_send = text
+
+        self.worker.send_dict(
+            {"type": "output", "stream": self.flux, "text": to_send}
+        )
+        self.chars_sent += len(text) if not self.alr_truncated else remaining
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
 class Worker:
     BLOCKED = (
         "eval",
@@ -52,6 +84,8 @@ class Worker:
     safe_default_attr = object()
 
     INTERNAL_IMPORTS = {"_strptime"}
+
+    FLUX_LIMIT = 20000
 
     def __init__(self, conn: Connection, config: dict, tools: list) -> None:
         self.tools = tools
@@ -158,8 +192,8 @@ class Worker:
         return message
 
     def execute_code(self, code: str):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
+        stdout = PipeWriter("stdout", self, self.FLUX_LIMIT)
+        stderr = PipeWriter("stderr", self, self.FLUX_LIMIT)
         error = ""
         control = None
         exit_code = None
@@ -192,8 +226,6 @@ class Worker:
 
         return {
             "type": "result",
-            "stdout": stdout.getvalue(),
-            "stderr": stderr.getvalue(),
             "error": error,
             "final_answer": self.final_value,
             "control": control,
