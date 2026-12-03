@@ -200,60 +200,74 @@ class SandboxExecutor:
             )
 
         target_time = self.config.max_execution_time_seconds + time.monotonic()
-        while True:
-            if not self.conn.poll(target_time - time.monotonic()):
-                self.close(True)
-                self.start()
-                return ExecutionResult(
-                    error=f"Execution timed out after: {self.config.max_execution_time_seconds}s, possible infinite loop. Sandbox restarted: all variables and functions defined earlier were lost.",
-                    timed_out=True,
-                    restarted=True,
-                )
-
-            try:
-                response = self.conn.recv_bytes()
-            except (OSError, EOFError):
-                return ExecutionResult(
-                    error=self._handle_child_death(),
-                    restarted=True,
-                )
-
-            try:
-                response_dict = json.loads(response)
-                if isinstance(response_dict, dict):
-                    if response_dict.get("type", "") == "error":
-                        raise ExecutorError(response_dict.get("message", ""))
-                    if response_dict.get("type") not in (
-                        "result",
-                        "tool_call",
-                    ):
-                        raise ExecutorError("Invalid response from child")
-                    if response_dict.get("type") == "result":
-                        break
-                    elif response_dict.get("type") == "tool_call":
-                        try:
-                            time_before_tool = time.monotonic()
-                            tool_call = self._handle_tool_call(response_dict)
-                            self.conn.send_bytes(
-                                json.dumps(tool_call).encode()
-                            )
-                            time_elapsed = time.monotonic() - time_before_tool
-                            target_time += time_elapsed
-                        except OSError:
-                            return ExecutionResult(
-                                error=self._handle_child_death(),
-                                restarted=True,
-                            )
-                else:
-                    raise ExecutorError(
-                        "Invalid response, from child: not a dictionnary"
+        try:
+            while True:
+                if not self.conn.poll(target_time - time.monotonic()):
+                    self.close(True)
+                    self.start()
+                    return ExecutionResult(
+                        error=f"Execution timed out after: {self.config.max_execution_time_seconds}s, possible infinite loop. Sandbox restarted: all variables and functions defined earlier were lost.",
+                        timed_out=True,
+                        restarted=True,
                     )
 
-            except json.JSONDecodeError:
-                raise ExecutorError(
-                    "Error when decoding json from child response"
-                )
+                try:
+                    response = self.conn.recv_bytes()
+                except (OSError, EOFError):
+                    return ExecutionResult(
+                        error=self._handle_child_death(),
+                        restarted=True,
+                    )
 
+                try:
+                    response_dict = json.loads(response)
+                    if isinstance(response_dict, dict):
+                        if response_dict.get("type", "") == "error":
+                            raise ExecutorError(
+                                response_dict.get("message", "")
+                            )
+                        if response_dict.get("type") not in (
+                            "result",
+                            "tool_call",
+                        ):
+                            raise ExecutorError("Invalid response from child")
+                        if response_dict.get("type") == "result":
+                            break
+                        elif response_dict.get("type") == "tool_call":
+                            try:
+                                time_before_tool = time.monotonic()
+                                tool_call = self._handle_tool_call(
+                                    response_dict
+                                )
+                                self.conn.send_bytes(
+                                    json.dumps(tool_call).encode()
+                                )
+                                time_elapsed = (
+                                    time.monotonic() - time_before_tool
+                                )
+                                target_time += time_elapsed
+                            except OSError:
+                                return ExecutionResult(
+                                    error=self._handle_child_death(),
+                                    restarted=True,
+                                )
+                    else:
+                        raise ExecutorError(
+                            "Invalid response, from child: not a dictionnary"
+                        )
+
+                except json.JSONDecodeError:
+                    raise ExecutorError(
+                        "Error when decoding json from child response"
+                    )
+        except KeyboardInterrupt:
+            self.close(True)
+            raise
+
+        if response_dict.get("control", None) == "SystemExit":
+            raise SystemExit(response_dict.get("exit_code", None))
+        if response_dict.get("control", None) == "KeyboardInterrupt":
+            raise KeyboardInterrupt()
         result = ExecutionResult(
             stdout=response_dict.get("stdout", ""),
             stderr=response_dict.get("stderr", ""),

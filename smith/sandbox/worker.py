@@ -1,6 +1,7 @@
 from multiprocessing.connection import Connection
 from contextlib import redirect_stderr, redirect_stdout
 import json
+import signal
 import sysconfig
 import io
 import traceback
@@ -160,6 +161,8 @@ class Worker:
         stdout = io.StringIO()
         stderr = io.StringIO()
         error = ""
+        control = None
+        exit_code = None
         self.final_value = None
 
         with redirect_stderr(stderr), redirect_stdout(stdout):
@@ -170,6 +173,18 @@ class Worker:
                 exec(result, self.variable_dic)
             except FinalAnswerSignal:
                 pass
+            except (SystemExit, KeyboardInterrupt) as e:
+                control = (
+                    "SystemExit"
+                    if isinstance(e, SystemExit)
+                    else "KeyboardInterrupt"
+                )
+                if control == "SystemExit":
+                    if isinstance(e.code, int) or e.code is None:
+                        exit_code = e.code
+                    else:
+                        exit_code = str(e.code)
+
             except SandboxSecurityError as e:
                 error = f"{type(e).__name__}: {e}"
             except Exception:
@@ -181,9 +196,12 @@ class Worker:
             "stderr": stderr.getvalue(),
             "error": error,
             "final_answer": self.final_value,
+            "control": control,
+            "exit_code": exit_code,
         }
 
     def run(self) -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         memory_limit = self.config["max_memory_mb"]
         memory_limit *= 1000000
         resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
