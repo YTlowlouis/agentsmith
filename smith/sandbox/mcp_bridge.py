@@ -33,6 +33,7 @@ class MCPBridge:
         self.tools: list[dict] = []
         self.prompts: list = []
         self.resources: list = []
+        self.resource_templates = []
 
         self.ready: threading.Event = threading.Event()
         self.stop: asyncio.Event | None = None
@@ -242,6 +243,20 @@ class MCPBridge:
                                 "description": resource.description,
                             }
                             for resource in resources_response.resources
+                        ]
+                    except Exception:
+                        pass
+                    try:
+                        templates_response = (
+                            await session.list_resource_templates()
+                        )
+                        self.resource_templates = [
+                            {
+                                "uri_template": str(template.uri_template),
+                                "name": template.name,
+                                "description": template.description,
+                            }
+                            for template in templates_response.resource_templates
                         ]
                     except Exception:
                         pass
