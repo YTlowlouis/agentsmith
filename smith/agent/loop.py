@@ -36,10 +36,10 @@ class Agent:
         return None
 
     def _observe(self, result: ExtractionResult,
-                exe: ExecutionResult | None) -> str:
+                 exe: ExecutionResult | None) -> str:
         parts = []
         if exe != None:
             parts += [exe.stdout, exe.stderr, exe.error]
-    3. Ajoutez les warnings avec parts.extend(result.warnings).
-    4. Assemblez avec text = "\n".join(p for p in parts if p).
-    5. Renvoyez return text or "(no output)".
+        parts.extend(result.warnings)
+        text = "\n".join(p for p in parts if p)
+        return text or "(no output)"
