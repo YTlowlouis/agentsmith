@@ -38,12 +38,30 @@ def build_prompt(task: MBPPTaskInput) -> str:
 
 
 def get_api_keys(url: str) -> list[str]:
-    pass
+    dict_key = {"openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY",
+                "mistral": "MISTRAL_API_KEY"}
+    for word, key in dict_key.items():
+        if word in url:
+            raw = os.getenv(key, "")
+            return [k for k in raw.split(",") if k]
+    return []
 
 
 def main():
     load_dotenv()
-    print("agent_mbpp: TODO")
+    args = parse_args()
+    task = load_task(args.task_file)
+    client = LLMClient(base_url=args.provider_url,
+                       api_keys=get_api_keys(args.provider_url),
+                       model=args.model_name)
+    tools = Path(__file__).parent.parent / "mcp_tools_mbpp.py"
+    cmd = f"{sys.executable} {tools}"
+    with MCPBridge(command=cmd) as bridge:
+        with SandboxExecutor(SandboxConfig(), bridge) as executor:
+            out = Agent(client, executor, MBPP).run(
+                str(task.task_id), "mbpp", build_prompt(task))
+    with open(args.output, "w", encoding="utf-8") as f:
+        f.write(out.model_dump_json(indent=2))
 
 
 if __name__ == "__main__":
