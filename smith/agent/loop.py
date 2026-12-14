@@ -38,8 +38,61 @@ class Agent:
     def _observe(self, result: ExtractionResult,
                  exe: ExecutionResult | None) -> str:
         parts = []
-        if exe != None:
+        if exe is not None:
             parts += [exe.stdout, exe.stderr, exe.error]
         parts.extend(result.warnings)
         text = "\n".join(p for p in parts if p)
         return text or "(no output)"
+
+    def run(self, task_id: str, benchmark: str,
+            task_prompt: str) -> SolutionOutput:
+        start = time.monotonic()
+        system = build_system_prompt(self.executor.tools)
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": task_prompt}]
+        steps: list[StepMetrics] = []
+        solution = ""
+        error: str | None = None
+        for i in range(1, self.limits.max_steps + 1):
+            error = self._budget_error(steps, start)
+            if error:
+                break
+            left = self.limits.max_output_tokens - sum(s.output_tokens for s
+                                                       in steps)
+            try:
+                resp = self.client.generate(messages, stop=["<end_code>"],
+                                            max_tokens=left)
+            except LLMError as e:
+                error = str(e)
+                break
+            result = self.extractor.extract(resp.text)
+            exe = None
+            if result.code:
+                exe = self.executor.execute_code(result.code)
+            observation = self._observe(result, exe)
+            steps.append(StepMetrics(
+                step=i, llm_output=resp.text,
+                sandbox_input=result.code or "", sandbox_output=observation,
+                **resp.model_dump(exclude={"text", "model_name"})))
+            if exe is not None and exe.final_answer is not None:
+                solution = exe.final_answer
+                break
+            messages.append({"role": "assistant", "content": resp.text})
+            messages.append({"role": "user",
+                             "content": f"Observation:\n{observation}"})
+        if not solution and error is None:
+            error = "No final_answer before the step limit"
+        return SolutionOutput(
+            task_id=task_id,
+            benchmark=benchmark,
+            success=bool(solution),
+            solution=solution,
+            iterations=len(steps),
+            total_requests=sum(s.retries + 1 for s in steps),
+            total_input_tokens=sum(s.input_tokens for s in steps),
+            total_output_tokens=sum(s.output_tokens for s in steps),
+            total_time_seconds=time.monotonic() - start,
+            steps=steps,
+            system_prompt=system,
+            error=error,
+        )
