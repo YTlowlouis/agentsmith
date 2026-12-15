@@ -8,6 +8,7 @@ import types
 from smith.models.sandbox_config import SandboxConfig
 from smith.sandbox.mcp_bridge import MCPBridge, MCPBridgeError
 from smith.sandbox.worker import worker_main
+from smith.sandbox.manual import generate_manual
 
 import multiprocessing as mp
 import json
@@ -390,3 +391,14 @@ class SandboxExecutor:
         self.close(True)
         self.start()
         return f"The sandbox process crashed (exit code {code}) while running your code. It was restarted: all variables and functions defined earlier were lost."
+
+    def manual(self, compact: bool = True) -> str:
+        bridge = self.bridge
+        return generate_manual(
+            self.config,
+            self.tools,
+            resources=bridge.resources if bridge else [],
+            resource_templates=bridge.resource_templates if bridge else [],
+            prompts=bridge.prompts if bridge else [],
+            compact=compact,
+        )
