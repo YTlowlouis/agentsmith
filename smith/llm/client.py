@@ -34,12 +34,14 @@ class LLMClient:
         model: str,
         max_retries: int = 5,
         timeout_s: float = 60,
+        fallback_model: str | None = None
     ) -> None:
         if not api_keys:
             raise LLMError(f"No API key given for {base_url}")
         self.base_url = base_url
         self.api_keys = api_keys
         self.model = model
+        self.fallback_model = fallback_model
         self.max_retries = max_retries
         self.key_index = 0
         self.clients = [
@@ -70,6 +72,9 @@ class LLMClient:
                     stop=stop,
                     max_tokens=max_tokens,
                     temperature=0,
+                    extra_body=({"models": [self.model, self.fallback_model]}
+                                if self.fallback_model and
+                                "openrouter" in self.base_url else None),
                 )
                 break
             except RETRYABLE as e:
@@ -97,5 +102,5 @@ class LLMClient:
             request_time_ms=elapsed_ms,
             retries=retries,
             api_url=self.base_url,
-            model_name=self.model,
+            model_name=response.model or self.model,
         )

@@ -17,6 +17,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--task-file", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--model-name", default="mistral")
+    p.add_argument("--fallback-model", default="liquid/lfm-3-1.7b:free")
     p.add_argument("--provider-url", default="https://openrouter.ai/api/v1")
     return p.parse_args()
 
@@ -34,12 +35,14 @@ def build_prompt(task: MBPPTaskInput) -> str:
             f"Your code must pass these tests:\n{tests}\n"
             f"Required imports:\n{imports}\n"
             "Test it with run_tests(code=..., test_list=...), "
-            "then call final_answer(code).")
+            "then call final_answer(answer=code).")
 
 
 def get_api_keys(url: str) -> list[str]:
-    dict_key = {"openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY",
-                "mistral": "MISTRAL_API_KEY"}
+    dict_key = {"openrouter": "OPENROUTER_API_KEY",
+                "groq": "GROQ_API_KEY",
+                "mistral": "MISTRAL_API_KEY",
+                "googleapis": "GEMINI_API_KEY"}
     for word, key in dict_key.items():
         if word in url:
             raw = os.getenv(key, "")
@@ -53,7 +56,10 @@ def main():
     task = load_task(args.task_file)
     client = LLMClient(base_url=args.provider_url,
                        api_keys=get_api_keys(args.provider_url),
-                       model=args.model_name)
+                       model=args.model_name,
+                       max_retries=2,
+                       timeout_s=30,
+                       fallback_model=args.fallback_model)
     tools = Path(__file__).parent.parent / "mcp_tools_mbpp.py"
     cmd = f"{sys.executable} {tools}"
     with MCPBridge(command=cmd) as bridge:
