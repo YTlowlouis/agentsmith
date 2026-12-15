@@ -5,6 +5,8 @@
 *.key
 *.pem
 secrets/
+sol.json
+task.json
 
 # ===== Python =====
 __pycache__/
