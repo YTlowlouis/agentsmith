@@ -69,6 +69,9 @@ def repl(executor: SandboxExecutor):
                 line = input(">>> " if not text else "... ")
                 if not text and line.strip() in {"exit", "exit()", "quit"}:
                     break
+                if not text and line.rstrip() == "manual":
+                    print(executor.manual(compact=False))
+                continue
                 if not text and not line:
                     continue
             except EOFError:
@@ -86,6 +89,7 @@ def repl(executor: SandboxExecutor):
             if response is None:
                 text += "\n"
                 continue
+
             try:
                 result = executor.execute_code(text)
             except ExecutorError as e:
