@@ -30,8 +30,12 @@ def main() -> int:
             config = SandboxConfig.model_validate_json(f.read())
 
         if args.mcp_server:
-            sys.stderr.write("HTTP Transport not supported yet\n")
-            return 1
+            try:
+                with MCPBridge(url=args.mcp_server) as bridge:
+                    repl(SandboxExecutor(config, bridge))
+            except MCPBridgeError as e:
+                print(e, file=sys.stderr)
+                return 1
         elif args.mcp_stdio:
             try:
                 with MCPBridge(command=args.mcp_stdio) as bridge:

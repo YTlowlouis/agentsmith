@@ -29,7 +29,14 @@ class ExecutorError(Exception):
 
 
 class SandboxExecutor:
-    FORBIDDEN = {"print", "open", "len", "final_answer"}
+    FORBIDDEN = {
+        "print",
+        "open",
+        "len",
+        "final_answer",
+        "read_resource",
+        "get_prompt",
+    }
 
     def __init__(
         self, config: SandboxConfig, bridge: MCPBridge | None = None
@@ -47,6 +54,79 @@ class SandboxExecutor:
         self.ctx = mp.get_context("spawn")
         self.process: SpawnProcess | None = None
         self.conn: Connection | None = None
+
+    def _handle_resource_request(self, request: dict) -> dict:
+        uri = request.get("uri")
+        if not isinstance(uri, str) or not uri:
+            return {
+                "type": "tool_result",
+                "text": "Invalid resource request: the uri is missing or is not a string.",
+                "is_error": True,
+            }
+        if self.bridge is None:
+            return {
+                "type": "tool_result",
+                "text": "No resources are available in this sandbox (no MCP server connected).",
+                "is_error": True,
+            }
+
+        try:
+            resource = self.bridge.read_resource(uri)
+        except MCPBridgeError as e:
+            return {
+                "type": "tool_result",
+                "text": f"Resource '{uri}' could not be read: {e}",
+                "is_error": True,
+            }
+
+        return {
+            "type": "tool_result",
+            "text": resource.get("text", ""),
+            "is_error": False,
+        }
+
+    def _handle_prompt_request(self, request: dict) -> dict:
+        name = request.get("name")
+        args = request.get("args", {})
+        if not isinstance(name, str) or not name:
+            return {
+                "type": "tool_result",
+                "text": "Invalid prompt request: the prompt name is missing or is not a string.",
+                "is_error": True,
+            }
+        if not isinstance(args, dict):
+            return {
+                "type": "tool_result",
+                "text": "Invalid prompt request: arguments must be passed as keyword arguments (a dict).",
+                "is_error": True,
+            }
+        if self.bridge is None:
+            return {
+                "type": "tool_result",
+                "text": "No prompts are available in this sandbox (no MCP server connected).",
+                "is_error": True,
+            }
+
+        try:
+            prompt = self.bridge.get_prompt(name, args)
+        except MCPBridgeError as e:
+            return {
+                "type": "tool_result",
+                "text": f"Prompt '{name}' could not be retrieved: {e}",
+                "is_error": True,
+            }
+
+        lines = []
+        if prompt.get("description"):
+            lines.append(f"# {prompt['description']}")
+        for message in prompt.get("messages", []):
+            lines.append(f"{message.get('role')}: {message.get('text')}")
+
+        return {
+            "type": "tool_result",
+            "text": "\n".join(lines),
+            "is_error": False,
+        }
 
     def _handle_tool_call(self, tool_call: dict):
         name = tool_call.get("name")
@@ -237,6 +317,8 @@ class SandboxExecutor:
                             "result",
                             "tool_call",
                             "output",
+                            "resource_request",
+                            "prompt_request",
                         ):
                             raise ExecutorError("Invalid response from child")
                         if response_dict.get("type") == "result":
@@ -246,12 +328,21 @@ class SandboxExecutor:
                                 stdout.append(response_dict.get("text", ""))
                             elif response_dict.get("stream", "") == "stderr":
                                 stderr.append(response_dict.get("text", ""))
-                        elif response_dict.get("type") == "tool_call":
+                        elif response_dict.get("type") in (
+                            "tool_call",
+                            "resource_request",
+                            "prompt_request",
+                        ):
+                            request_type = {
+                                "tool_call": self._handle_tool_call,
+                                "prompt_request": self._handle_prompt_request,
+                                "resource_request": self._handle_resource_request,
+                            }
                             try:
                                 time_before_tool = time.monotonic()
-                                tool_call = self._handle_tool_call(
-                                    response_dict
-                                )
+                                tool_call = request_type[
+                                    response_dict.get("type")
+                                ](response_dict)
                                 self.conn.send_bytes(
                                     json.dumps(tool_call).encode()
                                 )

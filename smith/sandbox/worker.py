@@ -96,6 +96,8 @@ class Worker:
         self.variable_dic = {"final_answer": self.final_answer}
         self.variable_dic["__name__"] = "__sandbox__"
         self.variable_dic["__builtins__"] = self._build_builtins()
+        self.variable_dic["read_resource"] = self.read_resource
+        self.variable_dic["get_prompt"] = self.get_prompt
 
         self.imports_name: set = {
             name
@@ -283,25 +285,36 @@ class Worker:
             except OSError:
                 return
 
+    def _request(self, message: dict, label: str):
+        self.send_dict(message)
+        response = self.receive_dict()
+        if (
+            not isinstance(response, dict)
+            or not response.get("type", None) == "tool_result"
+        ):
+            raise ToolCallError(
+                f"Invalid protocol, response for resource: {label} is not a valid format."
+            )
+        if response.get("is_error", False):
+            raise ToolCallError(
+                f"Error when calling resource {label}: {response.get('text', '')}"
+            )
+        return response.get("text", "")
+
     def _make_tool_function(self, name: str):
         def tool(**kwargs) -> str:
             message = {"type": "tool_call", "name": name, "args": kwargs}
-            self.send_dict(message)
-            response = self.receive_dict()
-            if (
-                not isinstance(response, dict)
-                or not response.get("type", None) == "tool_result"
-            ):
-                raise ToolCallError(
-                    f"Invalid protocol, response for tool: {name} is not a valid format."
-                )
-            if response.get("is_error", False):
-                raise ToolCallError(
-                    f"Error when calling tool {name}: {response.get('text', '')}"
-                )
-            return response.get("text", "")
+            return self._request(message, f"tool '{name}'")
 
         return tool
+
+    def read_resource(self, uri: str):
+        dic = {"type": "resource_request", "uri": uri}
+        return self._request(dic, f"resource '{uri}'")
+
+    def get_prompt(self, name: str, **arguments):
+        dic = {"type": "prompt_request", "name": name, "args": arguments}
+        return self._request(dic, f"prompt '{name}'")
 
     def sandbox_import(
         self,

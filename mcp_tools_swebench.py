@@ -1,8 +1,10 @@
+import asyncio
 import os
 import fnmatch
 import re
 import ast
 import subprocess
+import argparse
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -542,4 +544,18 @@ def run_command(command: str, workdir: str = "/testbed") -> str:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument("--http", action="store_true")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args()
+    try:
+        if args.http:
+            mcp.run(
+                transport="streamable-http", host=args.host, port=args.port
+            )
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        pass
+    else:
+        mcp.run()

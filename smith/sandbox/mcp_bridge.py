@@ -4,6 +4,7 @@ import shlex
 import os
 from mcp import ClientSession, StdioServerParameters, MCPError
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 import concurrent.futures
 
 
@@ -32,6 +33,7 @@ class MCPBridge:
         self.tools: list[dict] = []
         self.prompts: list = []
         self.resources: list = []
+        self.resource_templates = []
 
         self.ready: threading.Event = threading.Event()
         self.stop: asyncio.Event | None = None
@@ -66,11 +68,14 @@ class MCPBridge:
                 f"Could not connect to MCP server ({self._server_label()}): "
                 f"{type(error).__name__}: {error}"
             )
-            if isinstance(error, MCPError):
-                message += (
-                    ". The server process exited during startup; "
-                    "see its error output above."
-                )
+            if not self.command:
+                message += ". Is the server running (started with --http)? Check the URL, it usually ends with /mcp."
+            else:
+                if isinstance(error, MCPError):
+                    message += (
+                        ". The server process exited during startup; "
+                        "see its error output above."
+                    )
             raise MCPBridgeError(message) from error
 
     def _run_loop(self):
@@ -141,9 +146,7 @@ class MCPBridge:
                 f"Read resource {uri} failed: {type(e).__name__}: {e}"
             ) from e
 
-        text = "\n".join(
-            c.text for c in result.contents if hasattr(c, "text")
-        )
+        text = "\n".join(c.text for c in result.contents if hasattr(c, "text"))
         return {"uri": uri, "text": text}
 
     def get_prompt(self, name: str, args: dict | None = None):
@@ -204,18 +207,22 @@ class MCPBridge:
     async def _main(self):
         self.stop = asyncio.Event()
         try:
-            command_list = shlex.split(self.command)
-            if not command_list:
-                raise MCPBridgeError("command is empty")
-            command = command_list[0]
-            args = command_list[1:]
-            env = dict(os.environ)
+            if self.command:
+                command_list = shlex.split(self.command)
+                if not command_list:
+                    raise MCPBridgeError("command is empty")
+                command = command_list[0]
+                args = command_list[1:]
+                env = dict(os.environ)
 
-            server_params = StdioServerParameters(
-                command=command, args=args, env=env
-            )
+                server_params = StdioServerParameters(
+                    command=command, args=args, env=env
+                )
+                transport = stdio_client(server_params)
+            else:
+                transport = streamable_http_client(self.url)
 
-            async with stdio_client(server_params) as (read, write):
+            async with transport as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     response = await session.list_tools()
@@ -236,6 +243,20 @@ class MCPBridge:
                                 "description": resource.description,
                             }
                             for resource in resources_response.resources
+                        ]
+                    except Exception:
+                        pass
+                    try:
+                        templates_response = (
+                            await session.list_resource_templates()
+                        )
+                        self.resource_templates = [
+                            {
+                                "uri_template": str(template.uri_template),
+                                "name": template.name,
+                                "description": template.description,
+                            }
+                            for template in templates_response.resource_templates
                         ]
                     except Exception:
                         pass
