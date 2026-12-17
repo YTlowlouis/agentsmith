@@ -238,7 +238,11 @@ class Worker:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         memory_limit = self.config["max_memory_mb"]
         memory_limit *= 1000000
-        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+        try:
+            resource.setrlimit(resource.RLIMIT_AS,
+                               (memory_limit, memory_limit))
+        except ValueError:
+            pass  # shortcut: macOS refuses RLIMIT_AS, no RAM limit there
 
         allowed = tuple(self.allowed_dirs)
         python_paths = sysconfig.get_paths()
