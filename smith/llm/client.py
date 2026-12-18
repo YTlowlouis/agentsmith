@@ -61,6 +61,12 @@ class LLMClient:
         stop: list[str] | None = None,
         max_tokens: int | None = None,
     ) -> LLMResponse:
+        extra_body = None
+        if "openrouter" in self.base_url:
+            # hidden reasoning counts as output tokens (1500 max on MBPP)
+            extra_body = {"reasoning": {"enabled": False}}
+            if self.fallback_model:
+                extra_body["models"] = [self.model, self.fallback_model]
         retries = 0
         while True:
             client = self.clients[self.key_index]
@@ -72,9 +78,7 @@ class LLMClient:
                     stop=stop,
                     max_tokens=max_tokens,
                     temperature=0,
-                    extra_body=({"models": [self.model, self.fallback_model]}
-                                if self.fallback_model and
-                                "openrouter" in self.base_url else None),
+                    extra_body=extra_body,
                 )
                 break
             except RETRYABLE as e:

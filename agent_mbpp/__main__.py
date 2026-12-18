@@ -34,7 +34,7 @@ def build_prompt(task: MBPPTaskInput) -> str:
             f"Use exactly this signature: {task.function_definition}\n"
             f"Your code must pass these tests:\n{tests}\n"
             f"Required imports:\n{imports}\n"
-            "Test it with run_tests(code=..., test_list=...), "
+            "Test it with print(run_tests(code=..., test_list=...)), "
             "then call final_answer(answer=code).")
 
 
