@@ -47,7 +47,7 @@ class Agent:
     def run(self, task_id: str, benchmark: str,
             task_prompt: str) -> SolutionOutput:
         start = time.monotonic()
-        system = build_system_prompt(self.executor.tools)
+        system = build_system_prompt(self.executor.manual())
         messages = [{"role": "system", "content": system},
                     {"role": "user", "content": task_prompt}]
         steps: list[StepMetrics] = []
