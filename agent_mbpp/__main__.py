@@ -17,7 +17,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--task-file", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--model-name", default="nvidia/nemotron-3.5-super-vl:free")
-    p.add_argument("--fallback-model", default="liquid/lfm-3-1.7b:free")
+    p.add_argument("--fallback-model",
+                   default="nvidia/nemotron-3.5-lightning:free")
     p.add_argument("--provider-url", default="https://openrouter.ai/api/v1")
     return p.parse_args()
 
