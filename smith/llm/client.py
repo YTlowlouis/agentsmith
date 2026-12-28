@@ -62,7 +62,7 @@ class LLMClient:
         max_tokens: int | None = None,
     ) -> LLMResponse:
         extra_body = None
-        if "openrouter" in self.base_url:
+        if "nvidia/nemotron-3.5-super-vl:free" in self.model:
             # hidden reasoning counts as output tokens (1500 max on MBPP)
             extra_body = {"reasoning": {"enabled": False}}
             if self.fallback_model:
