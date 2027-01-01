@@ -205,8 +205,22 @@ class Worker:
             try:
                 tree = ast.parse(code, filename="<sandbox>")
                 self._check_ast_tree(tree)
+
+                last_expr = None
+                if tree.body and isinstance(tree.body[-1], ast.Expr):
+                    last_expr = tree.body.pop()
+
                 result = compile(tree, filename="<sandbox>", mode="exec")
                 exec(result, self.variable_dic)
+
+                if last_expr is not None:
+                    expression = ast.Expression(body=last_expr.value)
+                    compiled = compile(
+                        expression, filename="<sandbox>", mode="eval"
+                    )
+                    value = eval(compiled, self.variable_dic)
+                    if value is not None:
+                        print(value)
             except FinalAnswerSignal:
                 pass
             except (SystemExit, KeyboardInterrupt) as e:
@@ -221,7 +235,7 @@ class Worker:
                     else:
                         exit_code = str(e.code)
 
-            except SandboxSecurityError as e:
+            except (SandboxSecurityError, ToolCallError) as e:
                 error = f"{type(e).__name__}: {e}"
             except Exception:
                 error = traceback.format_exc()
@@ -239,8 +253,9 @@ class Worker:
         memory_limit = self.config["max_memory_mb"]
         memory_limit *= 1000000
         try:
-            resource.setrlimit(resource.RLIMIT_AS,
-                               (memory_limit, memory_limit))
+            resource.setrlimit(
+                resource.RLIMIT_AS, (memory_limit, memory_limit)
+            )
         except ValueError:
             pass  # shortcut: macOS refuses RLIMIT_AS, no RAM limit there
 
@@ -256,8 +271,10 @@ class Worker:
         sys.addaudithook(make_audit_hook(allowed, readonly_dirs))
 
         for tool in self.tools:
+            schema = tool.get("input_schema") or {}
+            params = list((schema.get("properties") or {}).keys())
             self.variable_dic[tool.get("name", "")] = self._make_tool_function(
-                tool.get("name", "")
+                tool.get("name", ""), params
             )
         try:
             self.send_dict({"type": "ready"})
@@ -305,9 +322,22 @@ class Worker:
             )
         return response.get("text", "")
 
-    def _make_tool_function(self, name: str):
-        def tool(**kwargs) -> str:
-            message = {"type": "tool_call", "name": name, "args": kwargs}
+    def _make_tool_function(self, name: str, params: list):
+        def tool(*args, **kwargs) -> str:
+            if len(args) > len(params):
+                raise TypeError(
+                    f"{name}() takes {len(params)} positional arguments "
+                    f"but {len(args)} were given"
+                )
+            arguments = {}
+            for param, value in zip(params, args):
+                if param in kwargs:
+                    raise TypeError(
+                        f"{name}() got multiple values for argument '{param}'"
+                    )
+                arguments[param] = value
+            arguments.update(kwargs)
+            message = {"type": "tool_call", "name": name, "args": arguments}
             return self._request(message, f"tool '{name}'")
 
         return tool

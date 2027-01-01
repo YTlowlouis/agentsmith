@@ -16,9 +16,9 @@ if not _raw_testbed:
     raise SystemExit("TESTBED_PATH environment variable is not set")
 
 TESTBED_PATH = os.path.realpath(_raw_testbed)
-MAX_LINES = 200
+MAX_LINES = 100
 EXCLUDED_DIRS = {".git", "__pycache__", ".tox", ".pytest_cache"}
-MAX_FILES = 200
+MAX_FILES = 50
 MAX_MATCHES = 200
 MAX_LINE_FOR_MATCH = 200
 MAX_LEN_FOR_OLDSTR = 50
@@ -76,7 +76,7 @@ def read_file(filepath: str, start_line: int, end_line: int) -> str:
             file length; reading stops at the last line.
 
     Returns the lines in the format "<line_number>: <line_content>", one per
-    line. At most 200 lines are returned per call; if the range is larger,
+    line. At most 100 lines are returned per call; if the range is larger,
     the output says which start_line to use to continue.
     """
     try:
@@ -149,7 +149,7 @@ def list_files(directory: str, pattern: str = "*") -> str:
 
     Returns one absolute /testbed path per line, sorted alphabetically.
     Subdirectories are searched; .git and __pycache__ are skipped.
-    At most 200 files are returned per call.
+    At most 50 files are returned per call.
     """
     validated_dir = translate_path(directory)
     if not os.path.exists(validated_dir):

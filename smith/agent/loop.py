@@ -10,19 +10,24 @@ from smith.sandbox.executor import ExecutionResult, SandboxExecutor
 
 MARGE = 20
 
+MAX_CHARS = 500
+HEAD_CHARS = 200
+KEEP_LAST = 3
+PREFIX = "Observation:\n"
+
 
 class Agent:
-    def __init__(self,
-                 client: LLMClient,
-                 executor: SandboxExecutor,
-                 limits: Limits) -> None:
+    def __init__(
+        self, client: LLMClient, executor: SandboxExecutor, limits: Limits
+    ) -> None:
         self.client = client
         self.executor = executor
         self.limits = limits
         self.extractor = CodeExtractor()
 
-    def _budget_error(self, steps: list[StepMetrics],
-                      start: float) -> str | None:
+    def _budget_error(
+        self, steps: list[StepMetrics], start: float
+    ) -> str | None:
         elapsed = time.monotonic() - start
         if elapsed > self.limits.max_seconds - MARGE:
             return "time budget exceeded"
@@ -35,8 +40,9 @@ class Agent:
             return "output token budget exceeded"
         return None
 
-    def _observe(self, result: ExtractionResult,
-                 exe: ExecutionResult | None) -> str:
+    def _observe(
+        self, result: ExtractionResult, exe: ExecutionResult | None
+    ) -> str:
         parts = []
         if exe is not None:
             parts += [exe.stdout, exe.stderr, exe.error]
@@ -44,12 +50,48 @@ class Agent:
         text = "\n".join(p for p in parts if p)
         return text or "(no output)"
 
-    def run(self, task_id: str, benchmark: str,
-            task_prompt: str) -> SolutionOutput:
+    def _compact(self, messages: list) -> list:
+        observations = [
+            k
+            for k, element in enumerate(messages)
+            if element.get("role", "") == "user"
+            and element.get("content", "").startswith(PREFIX)
+        ]
+        keep = set(observations[-KEEP_LAST:])
+
+        final = []
+        for k, element in enumerate(messages):
+            content = element.get("content", "")
+            if (
+                element.get("role", "") == "user"
+                and len(content) > MAX_CHARS
+                and k not in keep
+                and k > 1
+            ):
+                body = content.removeprefix(PREFIX)
+                head = body[:HEAD_CHARS]
+                final.append(
+                    {
+                        "role": element["role"],
+                        "content": PREFIX
+                        + head
+                        + f"\n[... older output truncated: {len(body) - len(head)} more characters hidden. Call the tool again if you still need this information ...]",
+                    }
+                )
+            else:
+                final.append(element)
+
+        return final
+
+    def run(
+        self, task_id: str, benchmark: str, task_prompt: str
+    ) -> SolutionOutput:
         start = time.monotonic()
         system = build_system_prompt(self.executor.manual())
-        messages = [{"role": "system", "content": system},
-                    {"role": "user", "content": task_prompt}]
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": task_prompt},
+        ]
         steps: list[StepMetrics] = []
         solution = ""
         error: str | None = None
@@ -57,11 +99,15 @@ class Agent:
             error = self._budget_error(steps, start)
             if error:
                 break
-            left = self.limits.max_output_tokens - sum(s.output_tokens for s
-                                                       in steps)
+            left = self.limits.max_output_tokens - sum(
+                s.output_tokens for s in steps
+            )
             try:
-                resp = self.client.generate(messages, stop=["<end_code>"],
-                                            max_tokens=left)
+                resp = self.client.generate(
+                    self._compact(messages),
+                    stop=["<end_code>"],
+                    max_tokens=left,
+                )
             except LLMError as e:
                 error = str(e)
                 break
@@ -70,16 +116,22 @@ class Agent:
             if result.code:
                 exe = self.executor.execute_code(result.code)
             observation = self._observe(result, exe)
-            steps.append(StepMetrics(
-                step=i, llm_output=resp.text,
-                sandbox_input=result.code or "", sandbox_output=observation,
-                **resp.model_dump(exclude={"text", "model_name"})))
+            steps.append(
+                StepMetrics(
+                    step=i,
+                    llm_output=resp.text,
+                    sandbox_input=result.code or "",
+                    sandbox_output=observation,
+                    **resp.model_dump(exclude={"text", "model_name"}),
+                )
+            )
             if exe is not None and exe.final_answer is not None:
                 solution = exe.final_answer
                 break
             messages.append({"role": "assistant", "content": resp.text})
-            messages.append({"role": "user",
-                             "content": f"Observation:\n{observation}"})
+            messages.append(
+                {"role": "user", "content": f"Observation:\n{observation}"}
+            )
         if not solution and error is None:
             error = "No final_answer before the step limit"
         return SolutionOutput(
